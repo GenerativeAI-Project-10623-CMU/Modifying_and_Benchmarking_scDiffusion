@@ -108,7 +108,7 @@ class Encoder(nn.Module):
             'network.0.2.running_mean',
             'network.0.2.running_var',
             'network.0.2.num_batches_tracked',
-            'network.0.3.weight]',]
+            'network.0.3.weight',]
         for key in first_layer_key:
             if key in state_dict:  
                 del state_dict[key]

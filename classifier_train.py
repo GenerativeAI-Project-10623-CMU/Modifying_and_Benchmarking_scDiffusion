@@ -259,7 +259,7 @@ if __name__ == "__main__":
     torch.cuda.synchronize()
     start_time = time.perf_counter()
     
-    wandb.init(project="scDiffusion", name="baseline-classifier-training")
+    wandb.init(project="scDiffusion", name="lora-classifier-training")
 
     main()
 

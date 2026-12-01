@@ -33,7 +33,7 @@ def main():
 
     wandb.init(
         project="scDiffusion",
-        name=f"{args.model_name}-diffusion-training",
+        name=f"lora-{args.model_name}-diffusion-training",
         config=vars(args),
     )
 

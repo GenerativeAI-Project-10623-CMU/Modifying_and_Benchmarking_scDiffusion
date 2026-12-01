@@ -3,10 +3,13 @@ import os
 import time
 
 import numpy as np
+import pandas as pd
 import torch
 from VAE_model import VAE
+import Lora
 import sys
 import wandb
+import anndata as ad
 
 sys.path.append("..")
 # from guided_diffusion.cell_datasets import load_data
@@ -14,7 +17,7 @@ sys.path.append("..")
 # from guided_diffusion.cell_datasets_WOT import load_data
 from guided_diffusion.cell_datasets_muris import load_data
 
-torch.autograd.set_detect_anomaly(True)
+torch.autograd.set_detect_anomaly(False)
 import random
 
 def seed_everything(seed):
@@ -24,6 +27,45 @@ def seed_everything(seed):
     torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.deterministic = True
 
+
+def load_pretrained_with_gene_remap(autoencoder, enc_path, dec_path, gene_order_path,
+                                    my_genes, use_gpu=False):
+    loc = None if use_gpu else torch.device("cpu")
+    enc_sd = torch.load(enc_path, map_location=loc)["state_dict"]
+    dec_sd = torch.load(dec_path, map_location=loc)["state_dict"]
+
+    pre_genes = pd.read_csv(gene_order_path, header=None, sep="\t")[0].tolist()
+    pre_index = {}
+    for i, g in enumerate(pre_genes):
+        pre_index.setdefault(g.upper(), i)          # keep first on duplicates
+
+    new_idx, old_idx = [], []
+    for i, g in enumerate(my_genes):
+        j = pre_index.get(g.upper())
+        if j is not None:
+            new_idx.append(i)
+            old_idx.append(j)
+    print(f"gene overlap: {len(new_idx)}/{len(my_genes)}")
+    print(f"distinct pretrained genes used: {len(set(old_idx))}")
+    new_idx, old_idx = torch.tensor(new_idx), torch.tensor(old_idx)
+    n = len(my_genes)
+
+    # encoder input layer: columns are genes. Missing genes start at zero.
+    w = enc_sd["network.0.1.weight"]                     # [1024, n_pre]
+    new_w = torch.zeros(w.shape[0], n, dtype=w.dtype)
+    new_w[:, new_idx] = w[:, old_idx]
+    enc_sd["network.0.1.weight"] = new_w
+
+    # decoder output layer: rows are genes
+    w, b = dec_sd["network.3.weight"], dec_sd["network.3.bias"]   # [n_pre, 1024], [n_pre]
+    new_w = torch.zeros(n, w.shape[1], dtype=w.dtype)
+    new_b = torch.zeros(n, dtype=b.dtype)
+    new_w[new_idx], new_b[new_idx] = w[old_idx], b[old_idx]
+    dec_sd["network.3.weight"], dec_sd["network.3.bias"] = new_w, new_b
+
+    print(autoencoder.encoder.load_state_dict(enc_sd, strict=False))
+    print(autoencoder.decoder.load_state_dict(dec_sd, strict=False))
+    return new_idx, n
 
 def prepare_vae(args, state_dict=None):
     """
@@ -46,11 +88,28 @@ def prepare_vae(args, state_dict=None):
         hidden_dim=128,
         decoder_activation=args["decoder_activation"],
     )
+    
     if state_dict is not None:
-        print('loading pretrained model from: \n',state_dict)
-        use_gpu = device == "cuda"
-        autoencoder.encoder.load_state(state_dict["encoder"], use_gpu)
-        autoencoder.decoder.load_state(state_dict["decoder"], use_gpu)
+        my_genes = ad.read_h5ad(args["data_dir"], backed="r").var_names.tolist()
+        assert len(my_genes) == args["num_genes"], (len(my_genes), args["num_genes"])
+
+        load_pretrained_with_gene_remap(
+            autoencoder, state_dict["encoder"], state_dict["decoder"],
+            state_dict["gene_order"], my_genes,
+            use_gpu=(device == "cuda"),
+        )
+        autoencoder = Lora.apply_lora(autoencoder)
+
+    params = [p for p in autoencoder.parameters() if p.requires_grad]
+    autoencoder.optimizer_autoencoder = torch.optim.AdamW(
+        params,
+        lr=autoencoder.hparams["autoencoder_lr"],
+        weight_decay=autoencoder.hparams["autoencoder_wd"],
+    )
+
+    total = sum(p.numel() for p in autoencoder.parameters())
+    trainable = sum(p.numel() for p in params)
+    print(f"trainable {trainable:,} / {total:,}")
 
     return autoencoder, datasets
 
@@ -105,7 +164,7 @@ def train_vae(args, return_model=False):
 
             os.makedirs(args["save_dir"],exist_ok=True)
             torch.save(
-                autoencoder.state_dict(),
+                Lora.merged_state_dict(autoencoder),
                 os.path.join(
                     args["save_dir"],
                     "model_seed={}_step={}.pt".format(args["seed"], step),
@@ -161,7 +220,7 @@ if __name__ == "__main__":
     start_time = time.perf_counter()
 
     seed_everything(1234)
-    wandb.init(project="scDiffusion", name="baseline-autoencoder-training")
+    wandb.init(project="scDiffusion", name="lora-autoencoder-training")
     train_vae(parse_arguments())
 
     torch.cuda.synchronize()
