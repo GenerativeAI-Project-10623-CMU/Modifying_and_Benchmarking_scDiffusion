@@ -14,7 +14,7 @@ sys.path.append("..")
 # from guided_diffusion.cell_datasets_WOT import load_data
 from guided_diffusion.cell_datasets_muris import load_data
 
-torch.autograd.set_detect_anomaly(True)
+torch.autograd.set_detect_anomaly(False)
 import random
 
 def seed_everything(seed):
