@@ -5,6 +5,8 @@ Train a noised image classifier on ImageNet.
 import argparse
 import os
 import sys
+import time
+import wandb
 
 import blobfile as bf
 import torch as th
@@ -143,6 +145,7 @@ def main():
                 mp_trainer.backward(loss * len(sub_batch) / len(batch))
 
     model_path = args.model_path
+    start_time = time.time()
     for step in range(args.iterations - resume_step):
         logger.logkv("step", step + resume_step)
         logger.logkv(
@@ -160,7 +163,7 @@ def main():
                     forward_backward_log(val_data, prefix="val")
                     model.train()
         if not step % args.log_interval:
-            logger.dumpkvs()
+            wandb.log(logger.dumpkvs())
         if (
             step
             and dist.get_rank() == 0
@@ -168,6 +171,10 @@ def main():
         ):
             logger.log("saving model...")
             save_model(mp_trainer, opt, step + resume_step, model_path)
+        
+        ellapsed_minutes = (time.time() - start_time) / 60
+        if ellapsed_minutes > args.max_minutes:
+            break
 
     if dist.get_rank() == 0:
         logger.log("saving model...")
@@ -229,6 +236,7 @@ def create_argparser():
         latent_dim=128,
         model_path='output/classifier_checkpoint/classifier_muris',
         start_guide_time=500,
+        max_minutes=60,
     )
     defaults.update(classifier_and_diffusion_defaults())
     defaults['num_class']= 12
@@ -247,5 +255,18 @@ if __name__ == "__main__":
     print("PyTorch:", torch.__version__)
     print("CUDA available:", torch.cuda.is_available())
     print("CUDA device count:", torch.cuda.device_count())
+
+    torch.cuda.synchronize()
+    start_time = time.perf_counter()
     
+    wandb.init(project="scDiffusion", name="baseline-classifier-training")
+
     main()
+
+    torch.cuda.synchronize()
+    elapsed_seconds = time.perf_counter() - start_time
+
+    num_gpus = torch.cuda.device_count()
+    total_gpu_hours = (elapsed_seconds / 3600) * num_gpus
+
+    print(f"Total GPU Hours across {num_gpus} GPU(s): {total_gpu_hours:.4f}")

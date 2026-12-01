@@ -1,5 +1,5 @@
 Logging to checkpoint/sample_logs
 creating model and diffusion...
 sampling...
-created 5 samples
+created 3000 samples
 sampling complete

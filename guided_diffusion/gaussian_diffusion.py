@@ -113,6 +113,14 @@ class GaussianDiffusion:
     :param rescale_timesteps: if True, pass floating point timesteps into the
                               model so that they are always scaled like in the
                               original paper (0 to 1000).
+    :param use_huber: if True, replace the per-element squared error in the
+                      MSE objective with a Huber loss.
+    :param huber_delta: Huber threshold. Errors with |e| <= delta are treated
+                        quadratically (identical to MSE), larger errors linearly.
+    :param use_min_snr: if True, weight the per-sample loss by the Min-SNR-gamma
+                        weight w(t) (Hang et al., "Efficient Diffusion Training
+                        via Min-SNR Weighting Strategy").
+    :param min_snr_gamma: the gamma clamp in w(t) = min(SNR(t), gamma) / SNR(t).
     """
 
     def __init__(
@@ -123,11 +131,23 @@ class GaussianDiffusion:
         model_var_type,
         loss_type,
         rescale_timesteps=False,
+        use_huber=False,
+        huber_delta=1.0,
+        use_min_snr=False,
+        min_snr_gamma=5.0,
     ):
         self.model_mean_type = model_mean_type
         self.model_var_type = model_var_type
         self.loss_type = loss_type
         self.rescale_timesteps = rescale_timesteps
+        self.use_huber = use_huber
+        self.huber_delta = float(huber_delta)
+        self.use_min_snr = use_min_snr
+        self.min_snr_gamma = float(min_snr_gamma)
+        if self.use_huber:
+            assert self.huber_delta > 0, "huber_delta must be > 0"
+        if self.use_min_snr:
+            assert self.min_snr_gamma > 0, "min_snr_gamma must be > 0"
 
         # Use float64 for accuracy.
         betas = np.array(betas, dtype=np.float64)
@@ -149,6 +169,11 @@ class GaussianDiffusion:
         self.log_one_minus_alphas_cumprod = np.log(1.0 - self.alphas_cumprod)
         self.sqrt_recip_alphas_cumprod = np.sqrt(1.0 / self.alphas_cumprod)
         self.sqrt_recipm1_alphas_cumprod = np.sqrt(1.0 / self.alphas_cumprod - 1)
+
+        # Signal-to-noise ratio of x_t: SNR(t) = alpha_bar_t / (1 - alpha_bar_t).
+        # Used by the Min-SNR loss weighting. (In SpacedDiffusion these are the
+        # respaced alphas, matching the respaced t that training_losses receives.)
+        self.snr = self.alphas_cumprod / (1.0 - self.alphas_cumprod)
 
         # calculations for posterior q(x_{t-1} | x_t, x_0)
         self.posterior_variance = (
@@ -830,15 +855,65 @@ class GaussianDiffusion:
             # mask = x_start<1.2   # scale up the loss if the gene expression is small
             # mask = mask*(-0.2)+1.1
             # terms["mse"] = mean_flat(((target - model_output)*mask) ** 2)
-            terms["mse"] = mean_flat((target - model_output) ** 2)
-            if "vb" in terms:
-                terms["loss"] = terms["mse"] + terms["vb"]
+            err = target - model_output
+            # Always log plain MSE so runs with different flags stay comparable.
+            terms["mse"] = mean_flat(err ** 2)
+
+            # 1) Per-element regression loss: MSE (default) or Huber.
+            if self.use_huber:
+                terms["huber"] = mean_flat(self._huber(err))
+                base = terms["huber"]
             else:
-                terms["loss"] = terms["mse"]
+                base = terms["mse"]
+
+            # 2) Optional per-timestep Min-SNR weighting.
+            if self.use_min_snr:
+                w = self._min_snr_weight(t, base)
+                terms["min_snr_w"] = w
+                base = w * base
+                terms["weighted"] = base
+
+            if "vb" in terms:
+                terms["loss"] = base + terms["vb"]
+            else:
+                terms["loss"] = base
         else:
             raise NotImplementedError(self.loss_type)
 
         return terms
+
+    def _huber(self, err):
+        """
+        Element-wise Huber loss, scaled by 2 so that it equals err**2 in the
+        quadratic region (|err| <= delta). This keeps its magnitude, and hence
+        the effective learning rate, comparable to the MSE baseline:
+
+            huber(e) = e^2                          if |e| <= delta
+                     = 2*delta*|e| - delta^2        otherwise
+        """
+        abs_err = err.abs()
+        quad = th.clamp(abs_err, max=self.huber_delta)
+        lin = abs_err - quad
+        return quad ** 2 + 2.0 * self.huber_delta * lin
+
+    def _min_snr_weight(self, t, ref):
+        """
+        Min-SNR-gamma weight for each sample in the batch, shape [N].
+
+        For epsilon prediction:  w(t) = min(SNR(t), gamma) / SNR(t)
+        For x_0 prediction:      w(t) = min(SNR(t), gamma)
+        (the x_0 form is the same objective re-expressed, since
+         ||eps - eps_hat||^2 = SNR(t) * ||x0 - x0_hat||^2.)
+        """
+        snr = th.from_numpy(self.snr).to(device=t.device)[t].to(ref.dtype)
+        clipped = th.clamp(snr, max=self.min_snr_gamma)
+        if self.model_mean_type == ModelMeanType.EPSILON:
+            return clipped / snr
+        elif self.model_mean_type == ModelMeanType.START_X:
+            return clipped
+        raise NotImplementedError(
+            f"Min-SNR weighting is not defined for {self.model_mean_type}"
+        )
 
     def _prior_bpd(self, x_start):
         """

@@ -23,6 +23,7 @@ from guided_diffusion.script_util import (
 import scanpy as sc
 import torch
 from VAE.VAE_model import VAE
+import sys
 
 def load_VAE(ae_dir, num_gene):
     autoencoder = VAE(
@@ -322,6 +323,11 @@ def create_argparser(celltype=[0], weight=[10,10]):
 
 if __name__ == "__main__":
     # for conditional generation
+    print("Python executable:", sys.executable)
+    print("PyTorch:", torch.__version__)
+    print("CUDA available:", torch.cuda.is_available())
+    print("CUDA device count:", torch.cuda.device_count())
+
     main(cell_type=[2])
     # for type in range(15):#[0,1,2,3,4,5]:
     #     main(cell_type=[type])

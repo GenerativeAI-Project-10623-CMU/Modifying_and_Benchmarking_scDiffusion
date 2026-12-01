@@ -22,6 +22,11 @@ def diffusion_defaults():
         rescale_timesteps=False,
         rescale_learned_sigmas=False,
         class_cond=False,
+        # --- loss options (all off by default = original scDiffusion MSE) ---
+        use_huber=False,      # replace MSE with Huber loss
+        huber_delta=1.0,      # Huber threshold
+        use_min_snr=False,    # apply Min-SNR-gamma per-timestep weighting
+        min_snr_gamma=5.0,    # gamma in min(SNR, gamma)/SNR
     )
 
 
@@ -63,11 +68,14 @@ def create_model_and_diffusion(
     rescale_timesteps,
     rescale_learned_sigmas,
     dropout,
+    use_huber=False,
+    huber_delta=1.0,
+    use_min_snr=False,
+    min_snr_gamma=5.0,
 ):
     model = create_model(
         input_dim,
         hidden_dim,
-        num_classes=NUM_CLASSES if class_cond else None,
         dropout=dropout
     )
     diffusion = create_gaussian_diffusion(
@@ -79,6 +87,10 @@ def create_model_and_diffusion(
         rescale_timesteps=rescale_timesteps,
         rescale_learned_sigmas=rescale_learned_sigmas,
         timestep_respacing=timestep_respacing,
+        use_huber=use_huber,
+        huber_delta=huber_delta,
+        use_min_snr=use_min_snr,
+        min_snr_gamma=min_snr_gamma,
     )
     return model, diffusion
 
@@ -86,14 +98,12 @@ def create_model_and_diffusion(
 def create_model(
     input_dim,
     hidden_dim,
-    num_classes,
     dropout,
 ):
 
     return Cell_Unet(
         input_dim,
         hidden_dim,
-        # num_classes=num_classes,
         dropout=dropout
     )
 
@@ -113,6 +123,10 @@ def create_classifier_and_diffusion(
     dropout,
     num_class,
     class_cond,
+    use_huber=False,
+    huber_delta=1.0,
+    use_min_snr=False,
+    min_snr_gamma=5.0,
 ):
     classifier = create_classifier(
         input_dim,
@@ -129,6 +143,10 @@ def create_classifier_and_diffusion(
         rescale_timesteps=rescale_timesteps,
         rescale_learned_sigmas=rescale_learned_sigmas,
         timestep_respacing=timestep_respacing,
+        use_huber=use_huber,
+        huber_delta=huber_delta,
+        use_min_snr=use_min_snr,
+        min_snr_gamma=min_snr_gamma,
     )
     return classifier, diffusion
 
@@ -158,6 +176,10 @@ def create_gaussian_diffusion(
     rescale_timesteps=False,
     rescale_learned_sigmas=False,
     timestep_respacing="",
+    use_huber=False,
+    huber_delta=1.0,
+    use_min_snr=False,
+    min_snr_gamma=5.0,
 ):
     betas = gd.get_named_beta_schedule(noise_schedule, steps)
     if use_kl:
@@ -185,6 +207,10 @@ def create_gaussian_diffusion(
         ),
         loss_type=loss_type,
         rescale_timesteps=rescale_timesteps,
+        use_huber=use_huber,
+        huber_delta=huber_delta,
+        use_min_snr=use_min_snr,
+        min_snr_gamma=min_snr_gamma,
     )
 
 

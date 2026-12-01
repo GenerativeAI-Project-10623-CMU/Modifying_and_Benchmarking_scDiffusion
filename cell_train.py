@@ -1,5 +1,6 @@
 """
 Train a diffusion model on images.
+wandb saves it as the argument passes in --model_name
 """
 
 import argparse
@@ -30,8 +31,14 @@ def main():
     setup_seed(1234)
     args = create_argparser().parse_args()
 
+    wandb.init(
+        project="scDiffusion",
+        name=f"{args.model_name}-diffusion-training",
+        config=vars(args),
+    )
+
     dist_util.setup_dist()
-    logger.configure(dir='../output/logs/'+args.model_name)  # log file
+    logger.configure(dir='output/logs/'+args.model_name)  # log file
 
     logger.log("creating model and diffusion...")
     model, diffusion = create_model_and_diffusion(
@@ -113,7 +120,6 @@ if __name__ == "__main__":
     print("CUDA available:", torch.cuda.is_available())
     print("CUDA device count:", torch.cuda.device_count())
 
-    wandb.init(project="scDiffusion", name="baseline-diffusion-training")
 
     main()
 
